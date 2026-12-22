@@ -19,6 +19,9 @@ func (noopFace) IndexFaceWithBucket(context.Context, string, string, string, str
 func (noopFace) SearchFacesByFaceId(context.Context, string, string, ...SearchFacesOption) ([]FaceMatch, error) {
 	return nil, nil
 }
+func (noopFace) DeleteFaces(context.Context, string, []string) (DeleteFacesResult, error) {
+	return DeleteFacesResult{}, nil
+}
 
 var _ Face = noopFace{}
 
@@ -31,18 +34,20 @@ func TestStatsFace_CountsEachMethodIndependently(t *testing.T) {
 	stats.IndexFaceWithBucket(ctx, "bucket", "key", "img3", "coll")
 	stats.SearchFacesByFaceId(ctx, "coll", "face1")
 	stats.SearchFacesByFaceId(ctx, "coll", "face2")
+	stats.DeleteFaces(ctx, "coll", []string{"face1", "face2"})
 
 	got := stats.Snapshot()
 	want := CallStats{
 		IndexFace:           2,
 		IndexFaceWithBucket: 1,
 		SearchFacesByFaceId: 2,
+		DeleteFaces:         1,
 	}
 	if got != want {
 		t.Errorf("Snapshot() = %+v, want %+v", got, want)
 	}
-	if got.Total() != 5 {
-		t.Errorf("Total() = %d, want 5", got.Total())
+	if got.Total() != 6 {
+		t.Errorf("Total() = %d, want 6", got.Total())
 	}
 }
 

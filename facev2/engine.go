@@ -85,6 +85,10 @@ type Face interface {
 	// resulting face_id -> user_id grouping is generated (a locally minted
 	// id, not an AWS one) and persisted. See user.go.
 	SearchFacesByFaceId(ctx context.Context, collectionId string, faceId string, opts ...SearchFacesOption) ([]FaceMatch, error)
+
+	// DeleteFaces removes faces from a collection. A face AWS couldn't
+	// delete is reported in the result, not as an error. See delete.go.
+	DeleteFaces(ctx context.Context, collectionId string, faceIds []string) (DeleteFacesResult, error)
 }
 
 type rekognitionFaceIndexer struct {
