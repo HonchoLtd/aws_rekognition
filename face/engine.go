@@ -82,6 +82,7 @@ func (r *rekognitionFaceIndexer) IndexFace(ctx context.Context, imageBytes []byt
 		CollectionId:    aws.String(collectionId),
 		Image:           &types.Image{Bytes: imageBytes},
 		ExternalImageId: aws.String(externalImageId),
+		QualityFilter:   types.QualityFilterMedium,
 	}
 
 	log.Printf("Delay before Index faces by 0.5 second")

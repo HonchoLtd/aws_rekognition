@@ -157,7 +157,7 @@ func (r *rekognitionFaceIndexer) IndexFace(ctx context.Context, imageBytes []byt
 		Image:               &types.Image{Bytes: imageBytes},
 		ExternalImageId:     aws.String(externalImageId),
 		DetectionAttributes: []types.Attribute{types.AttributeFaceOccluded},
-		QualityFilter:       types.QualityFilterHigh,
+		QualityFilter:       types.QualityFilterMedium,
 	}
 
 	getLogger().Debug("delaying before IndexFaces for collection consistency", "delay_ms", 500)
@@ -206,7 +206,7 @@ func (r *rekognitionFaceIndexer) IndexFaceWithBucket(ctx context.Context, s3Buck
 		},
 		ExternalImageId:     aws.String(externalImageId),
 		DetectionAttributes: []types.Attribute{types.AttributeFaceOccluded},
-		QualityFilter:       types.QualityFilterHigh,
+		QualityFilter:       types.QualityFilterMedium,
 	}
 
 	// Call the IndexFaces API
