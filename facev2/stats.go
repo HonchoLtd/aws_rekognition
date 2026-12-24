@@ -13,20 +13,21 @@ type CallStats struct {
 	IndexFace           int64 `json:"index_face"`
 	IndexFaceWithBucket int64 `json:"index_face_with_bucket"`
 	SearchFacesByFaceId int64 `json:"search_faces_by_face_id"`
+	DeleteFaces         int64 `json:"delete_faces"`
 }
 
 // Total is the sum of every counted call — the number of AWS Rekognition
 // API round-trips CallStats observed.
 func (c CallStats) Total() int64 {
-	return c.IndexFace + c.IndexFaceWithBucket + c.SearchFacesByFaceId
+	return c.IndexFace + c.IndexFaceWithBucket + c.SearchFacesByFaceId + c.DeleteFaces
 }
 
 // String renders a one-line-per-call breakdown, suitable for dropping
 // straight into a summary report.
 func (c CallStats) String() string {
 	return fmt.Sprintf(
-		"IndexFace=%d IndexFaceWithBucket=%d SearchFacesByFaceId=%d (total=%d)",
-		c.IndexFace, c.IndexFaceWithBucket, c.SearchFacesByFaceId, c.Total(),
+		"IndexFace=%d IndexFaceWithBucket=%d SearchFacesByFaceId=%d DeleteFaces=%d (total=%d)",
+		c.IndexFace, c.IndexFaceWithBucket, c.SearchFacesByFaceId, c.DeleteFaces, c.Total(),
 	)
 }
 
@@ -37,6 +38,7 @@ type atomicCallStats struct {
 	indexFace           atomic.Int64
 	indexFaceWithBucket atomic.Int64
 	searchFacesByFaceId atomic.Int64
+	deleteFaces         atomic.Int64
 }
 
 func (a *atomicCallStats) snapshot() CallStats {
@@ -44,6 +46,7 @@ func (a *atomicCallStats) snapshot() CallStats {
 		IndexFace:           a.indexFace.Load(),
 		IndexFaceWithBucket: a.indexFaceWithBucket.Load(),
 		SearchFacesByFaceId: a.searchFacesByFaceId.Load(),
+		DeleteFaces:         a.deleteFaces.Load(),
 	}
 }
 
@@ -89,6 +92,14 @@ func (s *StatsFace) IndexFaceWithBucket(ctx context.Context, s3Bucket string, s3
 func (s *StatsFace) SearchFacesByFaceId(ctx context.Context, collectionId string, faceId string, opts ...SearchFacesOption) ([]FaceMatch, error) {
 	s.stats.searchFacesByFaceId.Add(1)
 	return s.face.SearchFacesByFaceId(ctx, collectionId, faceId, opts...)
+}
+
+// DeleteFaces counts one call however many faces it deletes, even though
+// the real implementation sends one AWS request per
+// MaxDeleteFacesPerRequest faces.
+func (s *StatsFace) DeleteFaces(ctx context.Context, collectionId string, faceIds []string) (DeleteFacesResult, error) {
+	s.stats.deleteFaces.Add(1)
+	return s.face.DeleteFaces(ctx, collectionId, faceIds)
 }
 
 var _ Face = (*StatsFace)(nil)

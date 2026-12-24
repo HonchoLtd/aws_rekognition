@@ -112,3 +112,33 @@ func (f *FakeFace) SearchFacesByFaceId(_ context.Context, collectionId string, f
 	sort.Slice(matches, func(i, j int) bool { return matches[i].FaceId < matches[j].FaceId })
 	return matches, nil
 }
+
+// DeleteFaces removes faceIds from collectionId, reporting each face the
+// way AWS Rekognition's DeleteFaces does: Deleted if it was in the
+// collection, NotFound otherwise (already deleted, another collection, or
+// never indexed). Duplicates are counted once. Unlike the real
+// implementation it doesn't check the face ID format.
+func (f *FakeFace) DeleteFaces(_ context.Context, collectionId string, faceIds []string) (facev2.DeleteFacesResult, error) {
+	result := facev2.DeleteFacesResult{Deleted: []string{}, NotFound: []string{}, Failed: []facev2.FaceDeletionFailure{}}
+	if collectionId == "" {
+		return result, fmt.Errorf("%w: DeleteFaces: collectionId is empty", facev2.ErrInvalidArgument)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	seen := make(map[string]bool, len(faceIds))
+	for _, faceId := range faceIds {
+		if seen[faceId] {
+			continue
+		}
+		seen[faceId] = true
+		if record, ok := f.faces[faceId]; ok && record.collectionId == collectionId {
+			delete(f.faces, faceId)
+			result.Deleted = append(result.Deleted, faceId)
+			continue
+		}
+		result.NotFound = append(result.NotFound, faceId)
+	}
+	return result, nil
+}

@@ -85,6 +85,10 @@ type Face interface {
 	// resulting face_id -> user_id grouping is generated (a locally minted
 	// id, not an AWS one) and persisted. See user.go.
 	SearchFacesByFaceId(ctx context.Context, collectionId string, faceId string, opts ...SearchFacesOption) ([]FaceMatch, error)
+
+	// DeleteFaces removes faces from a collection. A face AWS couldn't
+	// delete is reported in the result, not as an error. See delete.go.
+	DeleteFaces(ctx context.Context, collectionId string, faceIds []string) (DeleteFacesResult, error)
 }
 
 type rekognitionFaceIndexer struct {
@@ -153,7 +157,7 @@ func (r *rekognitionFaceIndexer) IndexFace(ctx context.Context, imageBytes []byt
 		Image:               &types.Image{Bytes: imageBytes},
 		ExternalImageId:     aws.String(externalImageId),
 		DetectionAttributes: []types.Attribute{types.AttributeFaceOccluded},
-		QualityFilter:       types.QualityFilterHigh,
+		QualityFilter:       types.QualityFilterMedium,
 	}
 
 	getLogger().Debug("delaying before IndexFaces for collection consistency", "delay_ms", 500)
@@ -202,7 +206,7 @@ func (r *rekognitionFaceIndexer) IndexFaceWithBucket(ctx context.Context, s3Buck
 		},
 		ExternalImageId:     aws.String(externalImageId),
 		DetectionAttributes: []types.Attribute{types.AttributeFaceOccluded},
-		QualityFilter:       types.QualityFilterHigh,
+		QualityFilter:       types.QualityFilterMedium,
 	}
 
 	// Call the IndexFaces API

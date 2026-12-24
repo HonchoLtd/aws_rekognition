@@ -51,17 +51,17 @@ flowchart LR
 | Concern | Owned by |
 |---|---|
 | Ingest images, decode, crop | External service |
-| Call `IndexFaces` / `SearchFaces` | facev2 SDK |
+| Call `IndexFaces` / `SearchFaces` / `DeleteFaces` | facev2 SDK |
 | Compute per-face score (pose + occlusion + quality) | facev2 SDK (`ComputeFaceScore`) |
-| Batch, retry, dedupe | External service (SDK provides retry only for `SearchFaces`) |
+| Batch, retry, dedupe | External service (SDK retries `SearchFaces` and `DeleteFaces` on throttling) |
 | Cluster faces → users | External service |
 | Mint & persist user_id | External service |
 | Track each user's representative thumbnail | External service |
 | Serve/expose results | External service |
 
-facev2 makes exactly two kinds of AWS calls: `IndexFaces` (once per input
-image) and `SearchFaces` (once per never-before-seen face during
-grouping). It never calls Rekognition's `CreateUser`, `AssociateFaces`, or
+facev2 makes three kinds of AWS calls: `IndexFaces` (once per input
+image), `SearchFaces` (once per never-before-seen face during
+grouping), and `DeleteFaces` (only when you remove faces). It never calls Rekognition's `CreateUser`, `AssociateFaces`, or
 `SearchUsersByFaceId` APIs — locally-minted user IDs replace all of that.
 
 ---
@@ -140,13 +140,15 @@ type Face interface {
     IndexFace(ctx context.Context, image []byte, externalImageId string, collectionId string) ([]IndexedFace, error)
     IndexFaceWithBucket(ctx context.Context, s3Bucket string, s3Key string, externalImageId string, collectionId string) ([]IndexedFace, error)
     SearchFacesByFaceId(ctx context.Context, collectionId string, faceId string, opts ...SearchFacesOption) ([]FaceMatch, error)
+    DeleteFaces(ctx context.Context, collectionId string, faceIds []string) (DeleteFacesResult, error)
 }
 ```
 
 Get a real implementation via `facev2.NewRekognitionFaceIndexer(client)`.
-All three methods return a **non-nil (possibly empty) slice** on success —
-callers can range over the result without a nil-check — and never return
-partial results with a non-nil error.
+The three index/search methods return a **non-nil (possibly empty) slice**
+on success — callers can range over the result without a nil-check — and
+never return partial results with a non-nil error. `DeleteFaces` is the
+exception: see §3.4.
 
 ### 3.1 `Face.IndexFace(ctx, imageBytes, externalImageId, collectionId)`
 
@@ -211,7 +213,7 @@ indexed**. Two things worth understanding:
   can call the AWS SDK directly or extend `facev2.IndexFace` to expose
   a `MaxFaces` option (not currently plumbed through).
 
-**Per-face fields (see §3.4 for full details on the nested types):**
+**Per-face fields (see §3.5 for full details on the nested types):**
 
 | Field | Type | Range / units | Meaning | Caller should… |
 |---|---|---|---|---|
@@ -397,7 +399,73 @@ type comment in [`user.go`](./user.go).
 | `AccessDeniedException` | IAM permissions | Returned immediately. |
 | `ctx.Err()` / cancellation | Caller aborted | Returned as-is between attempts. |
 
-### 3.4 Nested type reference
+### 3.4 `Face.DeleteFaces(ctx, collectionId, faceIds)`
+
+Removes indexed faces from a collection — e.g. when a photo is taken down
+or a person asks to be forgotten. Implemented in [`delete.go`](./delete.go).
+
+**Signature:**
+
+```go
+DeleteFaces(ctx context.Context, collectionId string, faceIds []string) (DeleteFacesResult, error)
+```
+
+**Result.** Every requested face ID (duplicates removed) lands in exactly
+one list:
+
+| Field | Meaning |
+|---|---|
+| `Deleted []string` | Removed by this call. |
+| `NotFound []string` | Wasn't in the collection (already deleted, another collection, never indexed). Same end state as `Deleted` — treat as done. |
+| `Failed []FaceDeletionFailure` | Still in the collection. `Reasons` holds AWS's values (e.g. `ASSOCIATED_TO_AN_EXISTING_USER`: the face belongs to an AWS Rekognition User, which facev2 never creates — only possible if another tool writes to the same collection), plus `UserId`. |
+
+A face AWS couldn't delete is **reported in the result, not as an error**.
+Note: real AWS doesn't say `FACE_NOT_FOUND` for an unknown face ID — it
+simply leaves it out of its response — so facev2 sorts a face AWS stays
+silent about into `NotFound` (verified against AWS, December 2026).
+
+**Errors** — `err` is non-nil only when a request failed as a whole:
+
+| Error | Meaning | SDK behavior |
+|---|---|---|
+| `errors.Is(err, facev2.ErrInvalidArgument)` | Empty `collectionId`, or a face ID that isn't an AWS face ID (lower-case UUID) | Checked **before** calling AWS — nothing deleted. (One malformed ID would otherwise make AWS reject the whole request.) |
+| `errors.Is(err, facev2.ErrCollectionNotFound)` | The collection doesn't exist | Returned immediately, no retry. Whether that's "nothing to do" or a misconfigured collection ID is up to you. |
+| `ThrottlingException` / `ProvisionedThroughputExceededException` | AWS rate limiting | Retried up to 4 times with exponential backoff (safe: deleting is idempotent). |
+| `AccessDeniedException`, `InvalidParameterException`, … | Other AWS failures | Returned immediately, wrapped — reach the AWS type with `errors.As`. |
+| `ctx.Err()` | Caller aborted | Returned as-is. |
+
+**Large lists.** AWS takes at most `MaxDeleteFacesPerRequest` (4096) IDs per
+request; longer lists are split into several requests, sent in order. If
+one fails, the returned result still holds what the earlier requests
+deleted, and faces from the failed request onward are untouched (in no
+list). Retrying the whole call is always safe.
+
+An empty `faceIds` makes no AWS call.
+
+**Your datastore.** Deleting from the collection doesn't touch your
+grouping store (§6). After a successful delete, remove the faces'
+`face_users` / `face_metrics` rows, and if a deleted face was a user's
+representative, clear it so the next face that qualifies can take over
+(§5.3) — otherwise the user keeps a thumbnail that no longer exists in
+AWS. `SearchFacesByFaceId` stops returning deleted faces immediately.
+
+**Example:**
+
+```go
+res, err := face.DeleteFaces(ctx, collectionId, faceIds)
+switch {
+case errors.Is(err, facev2.ErrCollectionNotFound):
+    // collection already gone: nothing left to delete
+case err != nil:
+    return err // res still lists what was deleted before the failure
+}
+for _, f := range res.Failed {
+    log.Printf("face %s not deleted: %v", f.FaceId, f.Reasons)
+}
+// remove res.Deleted and res.NotFound from your own store
+```
+
+### 3.5 Nested type reference
 
 All types below live in [`engine.go`](./engine.go) and
 [`score.go`](./score.go). All numeric fields are `float32` unless noted.
@@ -451,7 +519,7 @@ nose, and mouth partially captured or covered. Benign things like clear
 eyeglasses, hair strands, or lightly tinted sunglasses should NOT be
 flagged as occluded.
 
-### 3.5 `ComputeFaceScore(pose, quality, occluded)`
+### 3.6 `ComputeFaceScore(pose, quality, occluded)`
 
 Pure function that produces the same 0–100 `IndexedFace.Score` that the
 SDK auto-computes. Callers rarely need to invoke it directly — it's
@@ -467,7 +535,7 @@ func ComputeFaceScore(pose FacePose, quality FaceQuality, occluded FaceOccluded)
 Returns a `float32` in `[0, 100]`. See §4 for the formula and every
 weight/constant.
 
-### 3.6 `OccludedScore(occluded)`
+### 3.7 `OccludedScore(occluded)`
 
 Pure helper that produces the occlusion sub-score `ComputeFaceScore`
 consumes.
@@ -479,7 +547,7 @@ func OccludedScore(occluded FaceOccluded) float32
 Returns a `float32` in `[0, 100]` with the quadratic-confidence mapping
 described in §4.2.
 
-### 3.7 Observability
+### 3.8 Observability
 
 - **Structured logs.** All SDK calls emit `slog` records at
   `debug`/`info`/`warn`/`error`. Set your process-wide default via
